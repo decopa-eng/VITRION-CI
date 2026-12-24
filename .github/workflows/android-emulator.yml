@@ -46,23 +46,23 @@ jobs:
           # If missing, fail rather than accepting new legal terms silently.
           if [[ -d "$original_sdk/licenses" ]]; then cp -a "$original_sdk/licenses" "$sdk_root/"; fi
           "$sdkmanager" --sdk_root="$sdk_root" --install "emulator" "platform-tools" "system-images;android-34;google_apis;x86_64" </dev/null
-          # Fail with exact missing host-library names before starting QEMU.
-          ldd "$ANDROID_HOME/emulator/qemu/linux-x86_64/qemu-system-x86_64" | tee "$RUNNER_TEMP/emulator-ldd.txt"
-          if grep -q 'not found' "$RUNNER_TEMP/emulator-ldd.txt"; then exit 1; fi
+          # The official launcher sets bundled Qt and emulator library paths.
+          # Direct ldd on QEMU does not model that launcher environment.
+          # Require the actual launcher to execute and check acceleration.
           "$ANDROID_HOME/emulator/emulator" -version
           "$ANDROID_HOME/emulator/emulator" -accel-check
       - name: Boot disposable emulator without application or personal data
         shell: bash
         run: |
           set -euo pipefail
-          printf 'no\n' | avdmanager create avd -n vitrion_ci_api34 -k "system-images;android-34;google_apis;x86_64" -d pixel_6
+          avdmanager create avd -n vitrion_ci_api34 -k "system-images;android-34;google_apis;x86_64" -d pixel_6 <<< no
           "$ANDROID_HOME/emulator/emulator" -avd vitrion_ci_api34 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader -accel on -port 5554 > "$RUNNER_TEMP/emulator.log" 2>&1 &
           pid=$!
           trap 'adb -s emulator-5554 emu kill >/dev/null 2>&1 || true; kill "$pid" 2>/dev/null || true' EXIT
-          timeout 300 adb -s emulator-5554 wait-for-device
+          timeout 180 adb -s emulator-5554 wait-for-device || { tail -n 40 "$RUNNER_TEMP/emulator.log"; exit 1; }
           for i in $(seq 1 90); do
             kill -0 "$pid" || { tail -n 30 "$RUNNER_TEMP/emulator.log"; exit 1; }
-            if [[ "$(adb -s emulator-5554 shell getprop sys.boot_completed | tr -d '\r')" == "1" ]]; then
+            if [[ "$(timeout 10 adb -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)" == "1" ]]; then
               test "$(adb -s emulator-5554 shell getprop ro.build.version.sdk | tr -d '\r')" = 34
               echo "ANDROID_API34_BOOT_PASS"
               exit 0
