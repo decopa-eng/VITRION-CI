@@ -2,7 +2,7 @@ name: Public contract regression jobs
 on:
   push:
     branches: [main]
-    paths: ['src/**', 'build.gradle.kts', 'settings.gradle.kts']
+    paths: ['.github/workflows/runner-smoke.yml', 'src/**', 'build.gradle.kts', 'settings.gradle.kts']
   workflow_dispatch:
 permissions: {}
 jobs:
@@ -54,12 +54,33 @@ jobs:
           gradle --no-daemon test --tests 'org.vitrion.contracts.AlternativeAcquisitionTest'
   windows-tests:
     runs-on: windows-2025
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
-      - name: Verify Windows and Python runtime
+      - name: Fetch exact public snapshot
         shell: pwsh
         run: |
-          python --version
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_REPOSITORY -cne 'decopa-eng/VITRION-CI') { throw 'Unexpected repository' }
+          git init .
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -c "import sys, sqlite3; assert sys.platform == 'win32'; assert sqlite3.connect(':memory:').execute('select 1').fetchone() == (1,)"
+          git remote add origin https://github.com/decopa-eng/VITRION-CI.git
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git fetch --depth=1 origin $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git checkout --detach FETCH_HEAD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $head = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA) { throw 'Snapshot mismatch' }
+      - name: Compile and run reviewed contracts on Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:JAVA_HOME = $env:JAVA_HOME_17_X64
+          if (-not $env:JAVA_HOME -or -not (Test-Path (Join-Path $env:JAVA_HOME 'bin/java.exe'))) { throw 'JDK 17 missing' }
+          $env:PATH = (Join-Path $env:JAVA_HOME 'bin') + ';' + $env:PATH
+          java -version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          gradle --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          gradle --no-daemon test --tests 'org.vitrion.contracts.HeartRateSessionTest' --tests 'org.vitrion.contracts.AlternativeAcquisitionTest'
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
