@@ -1,0 +1,73 @@
+name: Android API 34 hosted emulator qualification
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/android-emulator.yml']
+  workflow_dispatch:
+permissions: {}
+jobs:
+  linux-emulator:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: Verify KVM and grant current ephemeral runner access
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -c /dev/kvm || { echo "::error::KVM device absent"; exit 1; }
+          if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
+            sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          fi
+          test -r /dev/kvm && test -w /dev/kvm
+          echo "KVM_ACCESS_PASS"
+      - name: Install missing emulator runtime libraries
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libpulse0 libgl1 libnss3 libxkbcommon0 libxcb-cursor0 libx11-xcb1 libxcb-xinerama0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0
+      - name: Install official Android emulator and public API 34 image
+        shell: bash
+        run: |
+          set -euo pipefail
+          original_sdk="$ANDROID_HOME"
+          sdk_root="$RUNNER_TEMP/android-sdk"
+          mkdir -p "$sdk_root/cmdline-tools"
+          curl --fail --silent --show-error --location --retry 2 --max-time 180 https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -o "$RUNNER_TEMP/android-cli.zip"
+          echo "2d2d50857e4eb553af5a6dc3ad507a17adf43d115264b1afc116f95c92e5e258  $RUNNER_TEMP/android-cli.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/android-cli.zip" -d "$sdk_root/cmdline-tools"
+          mv "$sdk_root/cmdline-tools/cmdline-tools" "$sdk_root/cmdline-tools/latest"
+          export ANDROID_HOME="$sdk_root" ANDROID_SDK_ROOT="$sdk_root"
+          echo "ANDROID_HOME=$sdk_root" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$sdk_root" >> "$GITHUB_ENV"
+          printf '%s\n' "$sdk_root/cmdline-tools/latest/bin" "$sdk_root/platform-tools" >> "$GITHUB_PATH"
+          sdkmanager="$sdk_root/cmdline-tools/latest/bin/sdkmanager"
+          # Reuse only SDK licenses already installed by the hosted image.
+          # If missing, fail rather than accepting new legal terms silently.
+          if [[ -d "$original_sdk/licenses" ]]; then cp -a "$original_sdk/licenses" "$sdk_root/"; fi
+          "$sdkmanager" --sdk_root="$sdk_root" --install "emulator" "platform-tools" "system-images;android-34;google_apis;x86_64" </dev/null
+          # Fail with exact missing host-library names before starting QEMU.
+          ldd "$ANDROID_HOME/emulator/qemu/linux-x86_64/qemu-system-x86_64" | tee "$RUNNER_TEMP/emulator-ldd.txt"
+          if grep -q 'not found' "$RUNNER_TEMP/emulator-ldd.txt"; then exit 1; fi
+          "$ANDROID_HOME/emulator/emulator" -version
+          "$ANDROID_HOME/emulator/emulator" -accel-check
+      - name: Boot disposable emulator without application or personal data
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'no\n' | avdmanager create avd -n vitrion_ci_api34 -k "system-images;android-34;google_apis;x86_64" -d pixel_6
+          "$ANDROID_HOME/emulator/emulator" -avd vitrion_ci_api34 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader -accel on -port 5554 > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          pid=$!
+          trap 'adb -s emulator-5554 emu kill >/dev/null 2>&1 || true; kill "$pid" 2>/dev/null || true' EXIT
+          timeout 300 adb -s emulator-5554 wait-for-device
+          for i in $(seq 1 90); do
+            kill -0 "$pid" || { tail -n 30 "$RUNNER_TEMP/emulator.log"; exit 1; }
+            if [[ "$(adb -s emulator-5554 shell getprop sys.boot_completed | tr -d '\r')" == "1" ]]; then
+              test "$(adb -s emulator-5554 shell getprop ro.build.version.sdk | tr -d '\r')" = 34
+              echo "ANDROID_API34_BOOT_PASS"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::Android boot timeout"
+          exit 1
