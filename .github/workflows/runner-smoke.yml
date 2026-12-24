@@ -1,0 +1,45 @@
+name: Standard hosted runner smoke
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/runner-smoke.yml']
+  workflow_dispatch:
+permissions: {}
+jobs:
+  linux-build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify Java and build tools
+        run: |
+          java -version
+          git --version
+          test -d "$ANDROID_HOME"
+  linux-emulator:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify Android emulator prerequisites
+        run: |
+          test -c /dev/kvm
+          test -x "$ANDROID_HOME/emulator/emulator"
+          "$ANDROID_HOME/emulator/emulator" -version
+  linux-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify Python and synthetic test execution
+        run: |
+          python3 --version
+          python3 -c 'import hashlib; assert hashlib.sha256(b"abc").hexdigest()=="ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"'
+  windows-tests:
+    runs-on: windows-2025
+    timeout-minutes: 5
+    steps:
+      - name: Verify Windows and Python runtime
+        shell: pwsh
+        run: |
+          python --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -c "import sys, sqlite3; assert sys.platform == 'win32'; assert sqlite3.connect(':memory:').execute('select 1').fetchone() == (1,)"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
