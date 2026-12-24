@@ -17,13 +17,45 @@ jobs:
           test -d "$ANDROID_HOME"
   linux-emulator:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
-      - name: Verify Android emulator prerequisites
+      - name: Verify KVM and grant current ephemeral runner access
+        shell: bash
         run: |
-          test -c /dev/kvm
-          test -x "$ANDROID_HOME/emulator/emulator"
+          set -euo pipefail
+          test -c /dev/kvm || { echo "::error::KVM device absent"; exit 1; }
+          if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
+            sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          fi
+          test -r /dev/kvm && test -w /dev/kvm
+          echo "KVM_ACCESS_PASS"
+      - name: Install official Android emulator and public API 34 image
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdkmanager --install "emulator" "platform-tools" "system-images;android-34;google_apis;x86_64"
           "$ANDROID_HOME/emulator/emulator" -version
+          "$ANDROID_HOME/emulator/emulator" -accel-check
+      - name: Boot disposable emulator without application or personal data
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'no\n' | avdmanager create avd -n vitrion_ci_api34 -k "system-images;android-34;google_apis;x86_64" -d pixel_6
+          "$ANDROID_HOME/emulator/emulator" -avd vitrion_ci_api34 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader -accel on -port 5554 > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          pid=$!
+          trap 'adb -s emulator-5554 emu kill >/dev/null 2>&1 || true; kill "$pid" 2>/dev/null || true' EXIT
+          timeout 300 adb -s emulator-5554 wait-for-device
+          for i in $(seq 1 90); do
+            kill -0 "$pid" || { tail -n 30 "$RUNNER_TEMP/emulator.log"; exit 1; }
+            if [[ "$(adb -s emulator-5554 shell getprop sys.boot_completed | tr -d '\r')" == "1" ]]; then
+              test "$(adb -s emulator-5554 shell getprop ro.build.version.sdk | tr -d '\r')" = 34
+              echo "ANDROID_API34_BOOT_PASS"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::Android boot timeout"
+          exit 1
   linux-tests:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
