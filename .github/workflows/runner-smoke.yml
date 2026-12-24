@@ -2,22 +2,36 @@ name: Standard hosted runner smoke
 on:
   push:
     branches: [main]
-    paths: ['.github/workflows/runner-smoke.yml']
+    paths: ['.github/workflows/runner-smoke.yml', 'src/**', 'build.gradle.kts', 'settings.gradle.kts']
   workflow_dispatch:
 permissions: {}
 jobs:
   linux-build:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
-      - name: Verify Java and build tools
+      - name: Fetch exact public snapshot
+        shell: bash
         run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = decopa-eng/VITRION-CI
+          git init .
+          git remote add origin https://github.com/decopa-eng/VITRION-CI.git
+          git fetch --depth=1 origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Compile and run selected canonical contract tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
           java -version
-          git --version
-          test -d "$ANDROID_HOME"
+          gradle --version
+          gradle --no-daemon test --tests 'org.vitrion.contracts.HeartRateSessionTest'
   linux-emulator:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - name: Verify KVM and grant current ephemeral runner access
         shell: bash
@@ -33,7 +47,22 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          sdkmanager --install "emulator" "platform-tools" "system-images;android-34;google_apis;x86_64"
+          original_sdk="$ANDROID_HOME"
+          sdk_root="$RUNNER_TEMP/android-sdk"
+          mkdir -p "$sdk_root/cmdline-tools"
+          curl --fail --silent --show-error --location --retry 2 --max-time 180 https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip -o "$RUNNER_TEMP/android-cli.zip"
+          echo "2d2d50857e4eb553af5a6dc3ad507a17adf43d115264b1afc116f95c92e5e258  $RUNNER_TEMP/android-cli.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/android-cli.zip" -d "$sdk_root/cmdline-tools"
+          mv "$sdk_root/cmdline-tools/cmdline-tools" "$sdk_root/cmdline-tools/latest"
+          export ANDROID_HOME="$sdk_root" ANDROID_SDK_ROOT="$sdk_root"
+          echo "ANDROID_HOME=$sdk_root" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$sdk_root" >> "$GITHUB_ENV"
+          printf '%s\n' "$sdk_root/cmdline-tools/latest/bin" "$sdk_root/platform-tools" >> "$GITHUB_PATH"
+          sdkmanager="$sdk_root/cmdline-tools/latest/bin/sdkmanager"
+          # Reuse only SDK licenses already installed by the hosted image.
+          # If missing, fail rather than accepting new legal terms silently.
+          if [[ -d "$original_sdk/licenses" ]]; then cp -a "$original_sdk/licenses" "$sdk_root/"; fi
+          "$sdkmanager" --sdk_root="$sdk_root" --install "emulator" "platform-tools" "system-images;android-34;google_apis;x86_64" </dev/null
           "$ANDROID_HOME/emulator/emulator" -version
           "$ANDROID_HOME/emulator/emulator" -accel-check
       - name: Boot disposable emulator without application or personal data
@@ -58,12 +87,27 @@ jobs:
           exit 1
   linux-tests:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
-      - name: Verify Python and synthetic test execution
+      - name: Fetch exact public snapshot
+        shell: bash
         run: |
-          python3 --version
-          python3 -c 'import hashlib; assert hashlib.sha256(b"abc").hexdigest()=="ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"'
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = decopa-eng/VITRION-CI
+          git init .
+          git remote add origin https://github.com/decopa-eng/VITRION-CI.git
+          git fetch --depth=1 origin "$GITHUB_SHA"
+          git checkout --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Compile and run selected canonical contract tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          java -version
+          gradle --version
+          gradle --no-daemon test --tests 'org.vitrion.contracts.AlternativeAcquisitionTest'
   windows-tests:
     runs-on: windows-2025
     timeout-minutes: 5
